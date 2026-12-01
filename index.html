@@ -375,7 +375,7 @@ details.card[open] summary::after { content: '−'; }
       <div class="settings-section-title">Weekly scan</div>
       <p class="acct-url-note" id="lastScanNote">No scan has run yet.</p>
       <p class="acct-url-note" id="payCheckNote"></p>
-      <button class="save-settings-btn" style="margin-bottom:16px" onclick="scanNow()">Scan email now</button>
+      <button class="save-settings-btn" style="margin-bottom:16px" id="scanBtn" onclick="scanNow()">Scan email now</button>
 
       <div class="settings-section-title">Connection</div>
       <div class="form-group">
@@ -649,14 +649,14 @@ function showSetup(message) {
 }
 
 let _jsonpCounter = 0;
-function jsonpFetch(params) {
+function jsonpFetch(params, waitMs) {
   return new Promise((resolve, reject) => {
     const cbName = '__pbf_cb_' + (++_jsonpCounter);
     const timeout = setTimeout(() => {
       delete window[cbName];
       script.remove();
       reject(new Error('Timeout'));
-    }, 15000);
+    }, waitMs || 15000);
 
     window[cbName] = (data) => {
       clearTimeout(timeout);
@@ -684,8 +684,8 @@ function jsonpFetch(params) {
   });
 }
 
-async function apiFetch(params) {
-  return jsonpFetch(params);
+async function apiFetch(params, waitMs) {
+  return jsonpFetch(params, waitMs);
 }
 
 async function syncData() {
@@ -1392,15 +1392,6 @@ function reviewValue(r) {
 
 
 
-async function scanNow() {
-  showToast('Scanning email…', 'success');
-  try {
-    const res = await apiFetch({ action: 'runScan' });
-    if (res?.error) { showToast(res.error, 'error'); return; }
-    await syncData(); renderAll();
-    showToast(`${res.filed} filed · ${res.review} to review`, 'success');
-  } catch (e) { showToast('Scan failed', 'error'); }
-}
 
 // ═══════════════════════════════════════════════════════════════
 //  LEDGER
@@ -1602,7 +1593,7 @@ updateExpenseCategories();
 // ═══════════════════════════════════════════════════════════════
 //  PHASE 6 — NEW SCREENS
 // ═══════════════════════════════════════════════════════════════
-const APP_VERSION = '6.2.0';
+const APP_VERSION = '6.3.0';
 const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 let currentPage = 'home';
 let insightsPeriod = 'year';
@@ -2254,6 +2245,33 @@ function renderWeekly() {
       ${grp('dot-tx', 'Tax')}${row('Set aside', money0(share(W.net)), money0(share(M.net)), money0(yearShare))}
     </div></section>`;
   document.getElementById('weeklyBody').innerHTML = `<div class="col">${top}${att}</div><div class="col">${tbl}</div>`;
+}
+
+// ── Scan now: wait for the real result (a full scan can take a minute) ──
+let scanning = false;
+async function scanNow() {
+  if (scanning) return;
+  scanning = true;
+  const btn = document.getElementById('scanBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Scanning… (can take a minute)'; }
+  const before = state.lastScan && state.lastScan.at;
+  try {
+    const res = await apiFetch({ action: 'runScan' }, 240000);
+    if (res && res.error) showToast('Scan problem: ' + res.error, 'error');
+    else {
+      await syncData(); renderAll();
+      const errs = res && res.errors && res.errors.length ? ` · ${res.errors.length} problem(s) — see Settings` : '';
+      showToast(`Scan done: ${res.filed} filed · ${res.review} to review${errs}`, errs ? 'error' : 'success');
+    }
+  } catch (e) {
+    // The scan keeps running on Google's side even if the connection gave up — check whether it finished.
+    await syncData(); renderAll();
+    const after = state.lastScan && state.lastScan.at;
+    showToast(after && after !== before ? 'Scan done ✓' : 'Scan still running — check back in a minute', after && after !== before ? 'success' : '');
+  } finally {
+    scanning = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Scan email now'; }
+  }
 }
 
 // ── Settings extras ─────────────────────────────────────
